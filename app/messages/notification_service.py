@@ -11,18 +11,31 @@ import httpx
 
 from ..utils.logger import logger
 
+_SERVERCHAN_MAX_PATTERN = re.compile(r"^scx-([1-9][0-9]{0,19})-(.+)$")
+_SERVERCHAN3_PATTERN = re.compile(r"^sctp(\d+)t")
+
 
 class NotificationService:
     def __init__(self):
         self.headers = {"Content-Type": "application/json"}
 
-    async def _async_post(self, url: str, json_data: dict[str, Any], proxy: str | None = None) -> dict[str, Any]:
+    async def _async_post(
+        self,
+        url: str,
+        json_data: dict[str, Any],
+        proxy: str | None = None,
+        redact_url: bool = False,
+    ) -> dict[str, Any]:
         try:
             async with httpx.AsyncClient(proxy=proxy) as client:
                 response = await client.post(url, json=json_data, headers=self.headers)
                 response.raise_for_status()
                 return response.json()
         except Exception as e:
+            if redact_url:
+                err_msg = f"HTTP {e.response.status_code}" if isinstance(e, httpx.HTTPStatusError) else type(e).__name__
+                logger.info(f"Push failed, Error message: {err_msg}")
+                return {"error": err_msg}
             logger.info(f"Push failed, push address: {url},  Error message: {e}")
             return {"error": str(e)}
 
@@ -201,6 +214,33 @@ class NotificationService:
                 logger.info(f"Ntfy push failed, push address: {_api},  Failure message: {json_data.get('error')}")
         return results
 
+    @staticmethod
+    def build_serverchan_url(sendkey: str) -> str:
+        key = sendkey.strip()
+        if not key:
+            raise ValueError("ServerChan sendkey cannot be empty")
+        if key.startswith("scx-"):
+            match = _SERVERCHAN_MAX_PATTERN.fullmatch(key)
+            if not match:
+                raise ValueError("Invalid ServerChan Max sendkey format")
+            uid = match.group(1)
+            return f"https://{uid}.max.ft07.com/{key}.send"
+        if key.startswith("sctp"):
+            match = _SERVERCHAN3_PATTERN.match(key)
+            if not match:
+                raise ValueError("Invalid ServerChan3 sendkey format")
+            num = match.group(1)
+            return f"https://{num}.push.ft07.com/send/{key}.send"
+        return f"https://sctapi.ftqq.com/{key}.send"
+
+    @staticmethod
+    def _mask_serverchan_key(sendkey: str) -> str:
+        if sendkey.startswith("scx-"):
+            return "scx-***"
+        if sendkey.startswith("sctp"):
+            return "sctp***"
+        return "sct***"
+
     async def send_to_serverchan(
         self,
         sendkey: str,
@@ -210,30 +250,27 @@ class NotificationService:
         channel: int = 9,
         tags: str = "partying_face",
     ) -> dict[str, Any]:
-
         results = {"success": [], "error": []}
-        sendkey_list = sendkey.replace("，", ",").split(",") if sendkey.strip() else []
+        sendkey_list = [k.strip() for k in (sendkey or "").replace("，", ",").split(",") if k.strip()]
 
         for key in sendkey_list:
-            if key.startswith("sctp"):
-                match = re.match(r"sctp(\d+)t", key)
-                if match:
-                    num = match.group(1)
-                    url = f"https://{num}.push.ft07.com/send/{key}.send"
-                else:
-                    logger.error(f"Invalid sendkey format for sctp: {key}")
-                    results["error"].append(key)
-                    continue
-            else:
-                url = f"https://sctapi.ftqq.com/{key}.send"
+            masked_key = self._mask_serverchan_key(key)
+            try:
+                url = self.build_serverchan_url(key)
+            except ValueError as e:
+                logger.error(f"ServerChan push failed ({masked_key}): {e}")
+                results["error"].append(str(e))
+                continue
 
             json_data = {"title": title, "desp": content, "short": short, "channel": channel, "tags": tags}
-            resp = await self._async_post(url, json_data)
+            resp = await self._async_post(url, json_data, redact_url=True)
             if resp.get("code") == 0:
-                results["success"].append(key)
+                results["success"].append(masked_key)
             else:
-                results["error"].append(key)
-                logger.info(f"ServerChan push failed, SCKEY/SendKey: {key}, Error message: {resp.get('message')}")
+                raw_err = resp.get("message") or resp.get("error") or "Unknown error"
+                err_msg = str(raw_err).replace(key, "***").replace(url, "***")
+                results["error"].append(err_msg)
+                logger.info(f"ServerChan push failed ({masked_key}), Error message: {err_msg}")
 
         return results
 

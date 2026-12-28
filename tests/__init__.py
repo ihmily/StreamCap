@@ -1,0 +1,1 @@
+"""StreamCap regression tests."""

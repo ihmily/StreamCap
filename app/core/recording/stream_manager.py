@@ -1,5 +1,6 @@
 import asyncio
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -465,15 +466,12 @@ class LiveStreamRecorder:
 
                 if self.user_config.get("convert_to_mp4") and self.save_format == "ts":
                     if self.segment_record:
-                        file_paths = utils.get_file_paths(os.path.dirname(save_file_path))
-                        prefix = os.path.basename(save_file_path).rsplit("_", maxsplit=1)[0]
-                        for path in file_paths:
-                            if prefix in path:
-                                try:
-                                    self.services.run_coro(self.converts_mp4(path, self.user_config["delete_original"]))
-                                except Exception as e:
-                                    logger.error(f"Failed to convert video: {e}")
-                                    await self.converts_mp4(path, self.user_config["delete_original"])
+                        for path in self._ts_segments(save_file_path):
+                            try:
+                                self.services.run_coro(self.converts_mp4(path, self.user_config["delete_original"]))
+                            except Exception as e:
+                                logger.error(f"Failed to convert video: {e}")
+                                await self.converts_mp4(path, self.user_config["delete_original"])
                     else:
                         try:
                             self.services.run_coro(
@@ -524,6 +522,15 @@ class LiveStreamRecorder:
             self.recording.record_url = None
 
         return True
+
+    @staticmethod
+    def _ts_segments(save_file_path: str) -> list[str]:
+        # Only include this recording's _%03d.ts files, never macOS ._ sidecars or archived originals.
+        directory, template = os.path.split(save_file_path)
+        prefix = template.removesuffix("_%03d.ts")
+        pattern = re.compile(rf"{re.escape(prefix)}_[0-9]{{3,}}\.ts")
+        with os.scandir(directory) as entries:
+            return [e.path for e in entries if pattern.fullmatch(e.name) and e.is_file(follow_symlinks=False)]
 
     async def converts_mp4(self, converts_file_path: str, is_original_delete: bool = True) -> None:
         """Asynchronous transcoding method, can be added to the background service to continue execution"""

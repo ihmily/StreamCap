@@ -1,6 +1,7 @@
 import streamget
 from deprecated import deprecated
 
+from ....utils.logger import logger
 from ....utils.utils import trace_error_decorator
 from .base import PlatformHandler, StreamData
 
@@ -114,6 +115,15 @@ class HuyaHandler(PlatformHandler):
     async def get_stream_info(self, live_url: str) -> StreamData:
         if not self.live_stream:
             self.live_stream = streamget.HuyaLiveStream(proxy_addr=self.proxy, cookies=self.cookies)
+        # The app endpoint can return a playable FLV that ends within seconds.
+        try:
+            web_data = await self.live_stream.fetch_web_stream_data(url=live_url)
+            stream = await self.live_stream.fetch_stream_url(web_data, self.record_quality)
+            if not stream.is_live or stream.record_url:
+                return stream
+        except Exception as exc:
+            logger.warning(f"Huya web stream lookup failed ({type(exc).__name__}), trying app endpoint")
+
         json_data = await self.live_stream.fetch_app_stream_data(url=live_url)
         return await self.live_stream.fetch_stream_url(json_data, self.record_quality)
 
